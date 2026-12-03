@@ -1,5 +1,5 @@
 [Unit]
-Description=Software Debounce for Logitech Mouse
+Description=Software Debounce for Mouse
 After=local-fs.target
 
 [Service]

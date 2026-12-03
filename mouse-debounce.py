@@ -1,15 +1,98 @@
 #!/usr/bin/env python3
 import asyncio
+import glob
+import math
+import os
+from pathlib import Path
 import signal
 import sys
 from evdev import InputDevice, UInput, ecodes
 
-MOUSE_PATH = "/dev/input/by-id/usb-Logitech_G203_LIGHTSYNC_Gaming_Mouse_204B34624243-event-mouse"
-
 # Absorbs chatter during release & prevents dropped drags (40 ms)
-RELEASE_DEBOUNCE_SEC = 0.04
+DEFAULT_RELEASE_DEBOUNCE_MS = 40
 # Blocks a bounced second press within 80 ms of logical release
-LOCKOUT_SEC = 0.08
+DEFAULT_LOCKOUT_MS = 80
+RELEASE_DEBOUNCE_SEC = DEFAULT_RELEASE_DEBOUNCE_MS / 1000.0
+LOCKOUT_SEC = DEFAULT_LOCKOUT_MS / 1000.0
+DEFAULT_CONFIG_PATH = Path("/etc/mouse-debounce.conf")
+
+
+def _parse_config_file(path):
+    values = {}
+    if path is None or not Path(path).is_file():
+        return values
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        values[key] = val
+    return values
+
+
+def _parse_ms(key, raw, default_ms):
+    if not raw:
+        return default_ms / 1000.0
+    try:
+        ms = float(raw)
+    except ValueError:
+        raise SystemExit(f"Invalid {key}={raw!r}: must be a non-negative number")
+    if not math.isfinite(ms) or ms < 0:
+        raise SystemExit(f"Invalid {key}={raw!r}: must be a non-negative number")
+    return ms / 1000.0
+
+
+def load_config(env=None, config_path=None):
+    env = os.environ if env is None else env
+    if config_path is None:
+        env_conf = env.get("MOUSE_DEBOUNCE_CONF", "").strip()
+        if env_conf:
+            config_path = Path(env_conf)
+            if not config_path.is_file():
+                raise SystemExit(f"Config file not found: {config_path}")
+        elif DEFAULT_CONFIG_PATH.is_file():
+            config_path = DEFAULT_CONFIG_PATH
+        else:
+            local_conf = Path(__file__).with_name("mouse-debounce.conf")
+            if local_conf.is_file():
+                config_path = local_conf
+
+    file_vals = _parse_config_file(config_path)
+
+    def get(key):
+        val = env.get(key, "").strip()
+        return val if val else file_vals.get(key, "").strip()
+
+    mouse_path = get("MOUSE_PATH")
+    release_sec = _parse_ms(
+        "RELEASE_DEBOUNCE_MS", get("RELEASE_DEBOUNCE_MS"), DEFAULT_RELEASE_DEBOUNCE_MS
+    )
+    lockout_sec = _parse_ms(
+        "LOCKOUT_MS", get("LOCKOUT_MS"), DEFAULT_LOCKOUT_MS
+    )
+    return mouse_path, release_sec, lockout_sec
+
+
+def resolve_mouse_path(configured_path, pattern="/dev/input/by-id/*-event-mouse"):
+    if configured_path:
+        return configured_path
+    candidates = sorted(glob.glob(pattern))
+    if len(candidates) == 1:
+        return candidates[0]
+    if not candidates:
+        raise SystemExit(
+            f"No mouse found matching {pattern}. "
+            "Check your mouse connection or set MOUSE_PATH."
+        )
+    listing = "\n".join(f"  - {path}" for path in candidates)
+    raise SystemExit(
+        f"Multiple mice found matching {pattern}:\n{listing}\n"
+        "Set MOUSE_PATH in mouse-debounce.conf or environment to pick one."
+    )
 
 
 def button_name(code):
@@ -107,8 +190,10 @@ async def main():
         return emit
 
     try:
-        dev = InputDevice(MOUSE_PATH)
-        ui = UInput.from_device(dev, name="Debounced Logitech Mouse")
+        configured_path, release_sec, lockout_sec = load_config()
+        mouse_path = resolve_mouse_path(configured_path)
+        dev = InputDevice(mouse_path)
+        ui = UInput.from_device(dev, name="Debounced Mouse")
         dev.grab()
         grabbed = True
 
@@ -125,6 +210,8 @@ async def main():
                 loop.call_later,
                 loop.time,
                 name=button_name(code),
+                release_sec=release_sec,
+                lockout_sec=lockout_sec,
                 log=log,
             )
             for code in button_codes
@@ -132,8 +219,8 @@ async def main():
         names = ", ".join(button_name(c) for c in button_codes)
         print(
             f"Debouncing {dev.name} [{names}] "
-            f"(release={int(RELEASE_DEBOUNCE_SEC * 1000)}ms, "
-            f"lockout={int(LOCKOUT_SEC * 1000)}ms)",
+            f"(release={round(release_sec * 1000)}ms, "
+            f"lockout={round(lockout_sec * 1000)}ms)",
             flush=True,
         )
 
