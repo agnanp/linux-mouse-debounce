@@ -1,6 +1,6 @@
 [Unit]
 Description=Software Debounce for Logitech Mouse
-After=multi-user.target
+After=local-fs.target
 
 [Service]
 ExecStart=/usr/bin/python3 /usr/local/bin/mouse-debounce.py

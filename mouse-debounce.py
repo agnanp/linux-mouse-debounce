@@ -8,8 +8,8 @@ MOUSE_PATH = "/dev/input/by-id/usb-Logitech_G203_LIGHTSYNC_Gaming_Mouse_204B3462
 
 # Absorbs chatter during release & prevents dropped drags (40 ms)
 RELEASE_DEBOUNCE_SEC = 0.04
-# Blocks a bounced second press within 120 ms of the first press
-LOCKOUT_SEC = 0.12
+# Blocks a bounced second press within 80 ms of logical release
+LOCKOUT_SEC = 0.08
 
 
 def button_name(code):
@@ -37,13 +37,14 @@ class ButtonDebouncer:
         self._lockout_sec = lockout_sec
         self._log = log or (lambda _msg: None)
         self.logical_down = False
-        self._suppressed = False
         self._release_handle = None
         self._last_press = None
+        self._last_release = None
 
     def _delayed_release(self):
         self.logical_down = False
         self._release_handle = None
+        self._last_release = self._clock()
         self._emit(0)
 
     def handle(self, value):
@@ -57,15 +58,16 @@ class ButtonDebouncer:
                 )
             elif not self.logical_down:
                 now = self._clock()
-                gap = None if self._last_press is None else now - self._last_press
-                if gap is not None and gap < self._lockout_sec:
-                    self._suppressed = True
+                since_release = (
+                    None if self._last_release is None else now - self._last_release
+                )
+                if since_release is not None and since_release < self._lockout_sec:
                     self._log(
-                        f"{self._name} BLOCKED bounce ({int(gap * 1000)}ms < "
-                        f"{int(self._lockout_sec * 1000)}ms)"
+                        f"{self._name} BLOCKED bounce ({round(since_release * 1000)}ms < "
+                        f"{round(self._lockout_sec * 1000)}ms)"
                     )
                 else:
-                    self._suppressed = False
+                    gap = None if self._last_press is None else now - self._last_press
                     self.logical_down = True
                     self._last_press = now
                     self._emit(1)
@@ -74,9 +76,7 @@ class ButtonDebouncer:
                     else:
                         self._log(f"{self._name} CLICK")
         elif value == 0:  # Physical release
-            if self._suppressed:
-                self._suppressed = False
-            elif self.logical_down and self._release_handle is None:
+            if self.logical_down and self._release_handle is None:
                 self._release_handle = self._schedule(
                     self._release_sec, self._delayed_release
                 )
@@ -85,7 +85,6 @@ class ButtonDebouncer:
         if self._release_handle is not None:
             self._release_handle.cancel()
             self._release_handle = None
-        self._suppressed = False
         if self.logical_down:
             self.logical_down = False
             self._emit(0)

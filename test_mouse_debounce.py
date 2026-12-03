@@ -100,7 +100,23 @@ def test_bounce_within_120ms_lockout_suppressed():
     d.handle(0)
     t.advance(0.05)
     assert out == [(0.0, 1), (0.06, 0)]
-    assert "LEFT BLOCKED bounce (91ms < 120ms)" in logs
+    assert "LEFT BLOCKED bounce (31ms < 80ms)" in logs
+
+
+def test_bounce_after_drag_suppressed():
+    t, out, logs, d = make_debouncer()
+    d.handle(1)
+    t.advance(0.1)  # hold 100 ms (drag)
+    d.handle(0)
+    t.advance(0.04)  # logical release at t=0.14
+    assert out == [(0.0, 1), (0.14, 0)]
+    t.advance(0.02)  # bounce at t=0.16 (20 ms after logical release)
+    d.handle(1)
+    t.advance(0.01)
+    d.handle(0)
+    t.advance(0.05)
+    assert out == [(0.0, 1), (0.14, 0)]
+    assert "LEFT BLOCKED bounce (20ms < 80ms)" in logs
 
 
 def test_intentional_double_click_passes():
@@ -142,6 +158,7 @@ if __name__ == "__main__":
     test_single_click_and_release_delay()
     test_release_chatter_preserves_drag()
     test_bounce_within_120ms_lockout_suppressed()
+    test_bounce_after_drag_suppressed()
     test_intentional_double_click_passes()
     test_button_names()
     test_close_cancels_pending_release_and_emits_once()
